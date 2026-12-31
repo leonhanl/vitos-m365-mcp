@@ -205,9 +205,36 @@ uv run python scripts/verify_live.py --target gateway
 
 ## 容器
 
-### 从 GitHub Container Registry 拉取镜像
+### 选择构建方式
 
-[Docker image 工作流](.github/workflows/docker.yml) 在推送到 `main` 或从 GitHub Actions 手动运行 `main` 时，先运行自动化测试，再构建并发布 `linux/amd64` 和 `linux/arm64` 镜像。针对 `main` 的 PR 只运行测试和构建检查。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需配置额外的仓库密钥。
+| 在项目根目录执行 | 代码来源 | 结果 |
+|---|---|---|
+| [`./scripts/build-image-local.sh`](scripts/build-image-local.sh) | 当前工作区，包含尚未提交的源码修改 | 按本机默认架构构建 `vitos-m365-mcp:local`，不推送 |
+| [`./scripts/build-image-ghcr.sh`](scripts/build-image-ghcr.sh) | GitHub 远端 `main` 最新提交 | 触发 GitHub Actions 测试、构建和发布双架构镜像 |
+
+### 手动发布到 GHCR
+
+镜像只在手动触发时构建。推送到 `main` 不会触发构建，针对 `main` 的 PR 只运行自动化测试。
+
+首次使用时，安装 [GitHub CLI](https://cli.github.com/) 并运行 `gh auth login` 登录有仓库写入权限的账号。之后在项目根目录执行以下命令即可触发构建。
+
+```bash
+./scripts/build-image-ghcr.sh
+```
+
+脚本只提交构建请求，不等待发布完成。测试通过后，[工作流](.github/workflows/docker.yml) 使用 `GITHUB_TOKEN` 发布 `linux/amd64` 和 `linux/arm64` 镜像。
+
+可用 `gh run list --workflow docker.yml --event workflow_dispatch --limit 5` 查看最近的手动构建。也可以在 [Actions → Docker image](https://github.com/leonhanl/vitos-m365-mcp/actions/workflows/docker.yml) 中点击 **Run workflow** 并选择 `main`。手动选择其他分支时，只运行测试和构建检查。
+
+每次发布为同一镜像设置三个标签。
+
+| 标签示例 | 含义 |
+|---|---|
+| `latest` | 最近一次成功发布的镜像 |
+| `v20261231.15` | 北京时间的构建日期和工作流运行编号，编号不按天重置 |
+| `sha-ea21193` | Git 提交 SHA 的前 7 位 |
+
+### 从 GitHub Container Registry 拉取镜像
 
 如果镜像为私有，请先用有读取权限的 GitHub 账号执行 `docker login ghcr.io -u <GitHub用户名>`，在密码提示处输入具有 `read:packages` 权限的 personal access token (classic)。
 
@@ -215,7 +242,7 @@ uv run python scripts/verify_live.py --target gateway
 docker pull ghcr.io/leonhanl/vitos-m365-mcp:latest
 ```
 
-如需固定版本，将 `latest` 替换为 `sha-<完整的 Git 提交 SHA>`。部署时可跳过下方的 `docker build`，将 `docker run` 最后一行替换为所拉取的完整镜像名和标签。
+如需部署某次构建，将 `latest` 替换为对应的日期标签。部署时可跳过下方的本地构建脚本，将 `docker run` 最后一行替换为所拉取的完整镜像名和标签。
 
 ### 在企业内网运行容器
 
@@ -233,7 +260,7 @@ docker pull ghcr.io/leonhanl/vitos-m365-mcp:latest
 构建镜像并将容器端口发布到机器 A 的所有网络接口：
 
 ```bash
-docker build -t vitos-m365-mcp:latest .
+./scripts/build-image-local.sh
 
 docker run -d \
   --name vitos-m365-mcp \
@@ -242,7 +269,7 @@ docker run -d \
   -e MCP_RESOURCE_URL=http://10.10.1.20:8001/mcp \
   -p 0.0.0.0:8001:8001 \
   --restart unless-stopped \
-  vitos-m365-mcp:latest
+  vitos-m365-mcp:local
 ```
 
 确保机器 A 的防火墙允许机器 B 或企业 Agent 所在网段访问 TCP 8001。机器 B 可以通过以下命令验证网络连通性和服务状态：
