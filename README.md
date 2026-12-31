@@ -71,10 +71,17 @@ PDF 解析和写操作不在当前范围内。
 
 ## 配置
 
-将 `.env.example` 复制为 `.env`，然后完成配置：
+服务端按启动模式使用独立配置。首次使用时，按需复制模板，已有文件会保留：
+
+```bash
+cp -n .env.local.example .env.local
+cp -n .env.gateway.example .env.gateway
+```
+
+从旧版迁移时，如果原 `.env` 已配置网关，可将其改名为 `.env.gateway`，再将服务端的 Entra 配置填入 `.env.local`。两份文件可分别修改。以下是本地直连示例：
 
 ```dotenv
-MCP_HOST=0.0.0.0
+MCP_HOST=127.0.0.1
 MCP_PORT=8001
 MCP_PATH=/mcp
 MCP_RESOURCE_URL=http://127.0.0.1:8001/mcp
@@ -103,18 +110,29 @@ ENTRA_MCP_SCOPE=api://mcp.internal.example/access_as_user
 
 ## 本地开发
 
-需要 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.13 或更高版本。`uv` 可以自动安装符合项目要求的 Python：
+[`scripts/start-dev.sh`](scripts/start-dev.sh) 通过必填参数 `--target` 选择服务端配置文件。网络和 Microsoft Entra 配置均从所选文件加载，终端中已导出的同名变量不会覆盖它。脚本不会修改配置文件，也不会回退到旧版 `.env`。
+
+| 启动模式 | 服务端配置文件 | `MCP_RESOURCE_URL` |
+|---|---|---|
+| `--target local` | `.env.local` | 模板默认值为 `http://127.0.0.1:8001/mcp` |
+| `--target gateway` | `.env.gateway` | 网关对外发布的完整 MCP 地址，包含路由前缀 |
+
+首次使用时，安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，按上面的配置说明准备好对应的文件，然后在项目根目录安装 Python 和开发依赖：
 
 ```bash
 uv python install 3.13
 uv sync --locked --extra dev
-set -a
-source .env
-set +a
-uv run vitos-m365-mcp
 ```
 
-启动后可检查公开存活端点：
+本地直连时，在项目根目录执行以下命令，按 `Ctrl+C` 停止服务：
+
+```bash
+./scripts/start-dev.sh --target local
+```
+
+脚本复用现有的 `.venv`。依赖变更后，请重新运行 `uv sync --locked --extra dev`。
+
+启动后，在另一个终端检查服务状态，预期返回 `{"status":"ok"}`：
 
 ```bash
 curl http://127.0.0.1:8001/health
@@ -128,27 +146,52 @@ uv run pytest
 
 自动化测试使用本地签名密钥以及模拟的 OBO 和 Graph 边界，覆盖 Token claim、无效签名、401/403 响应、Protected Resource Metadata、scope 强制检查，以及请求范围内 Token M 与 Token G 的隔离。
 
-## 真实端到端验证
+## 真实端到端验证（本地直连或 AI Gateway）
 
 该仓库包含一个独立的真实验证脚本。它只使用 MSAL 通过 Device Code Flow 获取真实的 Token M，随后使用官方 MCP Inspector CLI 完成 MCP 初始化、`tools/list` 以及一次真实的 `search_sharepoint` 调用。最后一次调用必须完整执行 Token M → OBO → Token G → Microsoft Graph 链路。
 
 除 Python 开发环境外，真实验证还需要已安装 Node.js 和 `npx`。
 
-在终端 A 中保持 MCP Server 运行，然后在终端 B 中执行：
+[`scripts/verify_live.py`](scripts/verify_live.py) 根据必填参数 `--target` 自动读取项目根目录下对应的配置文件。无需手动加载环境变量。脚本只使用选定文件中的验证配置，终端里导出的同名变量不会覆盖它。登录前请核对脚本打印的文件名和目标地址。
+
+| 验证路径 | 参数 | 自动加载的配置 | `MCP_RESOURCE_URL` |
+|---|---|---|---|
+| 本地直连 | `--target local` | `.env.verify_live.local` | 与 `.env.local` 一致，使用本机回环地址 |
+| 通过 AI Gateway | `--target gateway` | `.env.verify_live.gateway` | 网关对外发布的完整 MCP 地址，包含路由前缀 |
+
+首次使用时，在项目根目录按需复制模板。已有配置会保留：
 
 ```bash
-cp .env.test.example .env.test
-# 填写 ENTRA_LIVE_TEST_CLIENT_ID 和其他公开 ID。
-set -a
-source .env.test
-set +a
-uv run python scripts/verify_live.py
+cp -n .env.verify_live.local.example .env.verify_live.local
+cp -n .env.verify_live.gateway.example .env.verify_live.gateway
+```
+
+在要使用的文件中填写 `ENTRA_TENANT_ID`、`ENTRA_MCP_CLIENT_ID` 和 `ENTRA_LIVE_TEST_CLIENT_ID`。网关模式还需将示例 URL 替换为实际地址。两份配置可独立设置搜索关键词和认证参数，均无需服务端 client secret。
+
+**本地直连**。先用 `./scripts/start-dev.sh --target local` 启动服务，再在另一个终端执行：
+
+```bash
+uv run python scripts/verify_live.py --target local
+```
+
+**通过 AI Gateway**。如果由本机提供网关后端，先确认 `.env.gateway` 中的 `MCP_HOST`、`MCP_PORT` 和 `MCP_PATH` 与网关转发的后端地址对应。`MCP_RESOURCE_URL` 填写网关对外发布的完整 MCP 地址（含路由前缀），与 `.env.verify_live.gateway` 保持一致。
+
+如果本地直连服务占用了同一端口，先按 `Ctrl+C` 停止它，再运行：
+
+```bash
+./scripts/start-dev.sh --target gateway
+```
+
+该脚本只启动 MCP Server。AI Gateway 需单独运行。若网关后端已部署，可跳过启动步骤。确认网关可用后，在另一个终端执行：
+
+```bash
+uv run python scripts/verify_live.py --target gateway
 ```
 
 该脚本会执行以下检查：
 
-1. 匿名访问 `/health` 成功。
-2. 匿名访问 `/mcp` 时返回符合标准的 401 challenge。
+1. 匿名访问目标主机根路径下的 `/health` 成功。
+2. 匿名访问选定的 MCP 地址时返回符合标准的 401 challenge。
 3. Protected Resource Metadata 包含正确的 Entra issuer 和完整 MCP scope。
 4. Device Code Flow 为 live-test public client 获取真实的 Token M。
 5. `npx -y @modelcontextprotocol/inspector@2.2.0` 列出真实 MCP tools。
@@ -169,14 +212,7 @@ uv run python scripts/verify_live.py
 
 下面以机器 A 的内网 IP 为 `10.10.1.20`、MCP 端口为 `8001` 为例。实际部署时，应替换为机器 A 的真实内网 IP 或域名。
 
-首先确保 `.env` 中的 MCP 地址与机器 B 实际访问的地址完全一致。例如，机器 A 的内网地址为 `10.10.1.20`：
-
-```dotenv
-MCP_HOST=0.0.0.0
-MCP_PORT=8001
-MCP_PATH=/mcp
-MCP_RESOURCE_URL=http://10.10.1.20:8001/mcp
-```
+以下示例复用 `.env.local` 的 Entra 配置和默认端口、路径，通过 Docker 的 `-e` 指定容器监听地址和机器 B 实际访问的 MCP 地址，无需修改本地直连配置。
 
 如果企业内网提供 DNS，应优先使用稳定的内网域名，例如 `http://mcp-a.corp.internal:8001/mcp`。`0.0.0.0` 只用于监听，不能出现在 `MCP_RESOURCE_URL` 中。
 
@@ -187,7 +223,9 @@ docker build -t vitos-m365-mcp:latest .
 
 docker run -d \
   --name vitos-m365-mcp \
-  --env-file .env \
+  --env-file .env.local \
+  -e MCP_HOST=0.0.0.0 \
+  -e MCP_RESOURCE_URL=http://10.10.1.20:8001/mcp \
   -p 0.0.0.0:8001:8001 \
   --restart unless-stopped \
   vitos-m365-mcp:latest
@@ -201,7 +239,7 @@ curl http://10.10.1.20:8001/health
 
 预期返回 `{"status":"ok"}`。随后应使用同一个内网 IP 或域名，将 Agent 的 MCP 地址配置为 `http://10.10.1.20:8001/mcp`。
 
-镜像以非 root 用户运行。绝不要将 `.env`、MCP 凭据、Token M 或 Token G 写入镜像。
+镜像以非 root 用户运行。绝不要将 `.env.*` 配置文件、MCP 凭据、Token M 或 Token G 写入镜像。
 
 以上方式通过企业内网 HTTP 直接暴露 MCP 服务，仅适合受控环境中的端到端验证。Bearer Token 和文档内容在 HTTP 链路上不会被加密，正式部署应切换到 HTTPS。
 

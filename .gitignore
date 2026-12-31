@@ -3,7 +3,11 @@ __pycache__/
 *.egg-info/
 .coverage
 .env
+.env.local
+.env.gateway
 .env.test
+.env.verify_live.local
+.env.verify_live.gateway
 .pytest_cache/
 .ruff_cache/
 .venv/

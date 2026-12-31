@@ -1,4 +1,4 @@
-"""Run a real Entra -> MCP -> OBO -> Microsoft Graph verification.
+"""Verify Microsoft 365 access directly on localhost or through the AI Gateway.
 
 This script uses MSAL only to obtain a real delegated Token M through Device Code
 Flow. It then delegates MCP protocol verification and the real tool call to the
@@ -7,6 +7,7 @@ official MCP Inspector CLI. Tokens are never printed or placed in command argume
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -18,13 +19,47 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import msal
+from dotenv import dotenv_values
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def required_env(name: str) -> str:
-    value = os.environ.get(name, "").strip()
-    if not value:
-        raise RuntimeError(f"Missing required environment variable: {name}")
-    return value
+def load_config(target: str) -> dict[str, str]:
+    path = PROJECT_ROOT / f".env.verify_live.{target}"
+    if not path.is_file():
+        raise RuntimeError(f"Missing {path.name}. Copy {path.name}.example and fill it in.")
+
+    # Keep choices independent of any service settings exported in the shell.
+    values = dotenv_values(path, interpolate=False)
+    config = {key: value.strip() for key, value in values.items() if value and value.strip()}
+    for key in (
+        "MCP_RESOURCE_URL",
+        "ENTRA_TENANT_ID",
+        "ENTRA_MCP_CLIENT_ID",
+        "ENTRA_LIVE_TEST_CLIENT_ID",
+    ):
+        if not config.get(key) or config[key].startswith("<"):
+            raise RuntimeError(f"Set {key} in {path.name}.")
+
+    try:
+        url = urlsplit(config["MCP_RESOURCE_URL"])
+        port = url.port
+    except ValueError:
+        raise RuntimeError(f"Invalid MCP_RESOURCE_URL in {path.name}.") from None
+    if (
+        url.scheme not in {"http", "https"}
+        or not url.hostname
+        or url.username is not None
+        or url.query
+        or url.fragment
+    ):
+        raise RuntimeError(f"Expected an HTTP(S) MCP endpoint in {path.name}.")
+    loopback = url.hostname in {"localhost", "127.0.0.1", "::1"}
+    if target == "local" and not loopback:
+        raise RuntimeError(f"Use a loopback address in {path.name}.")
+    if target == "gateway" and loopback and port == 8001:
+        raise RuntimeError(f"Set the AI Gateway endpoint in {path.name}.")
+    return config
 
 
 def protected_resource_metadata_url(resource_url: str) -> str:
@@ -105,14 +140,12 @@ def verify_auth_discovery(
     print("✓ Health, 401 challenge, and protected resource metadata are valid.")
 
 
-def run_inspector(resource_url: str, token_m: str, query: str) -> None:
+def run_inspector(
+    resource_url: str, token_m: str, query: str, inspector_package: str
+) -> None:
     if shutil.which("npx") is None:
         raise RuntimeError("npx is required. Install a supported Node.js release first.")
 
-    inspector_package = os.environ.get(
-        "MCP_INSPECTOR_PACKAGE",
-        "@modelcontextprotocol/inspector@2.2.0",
-    ).strip()
     config = {
         "mcpServers": {
             "vitos-m365-mcp": {
@@ -176,32 +209,39 @@ def run_inspector(resource_url: str, token_m: str, query: str) -> None:
 
 
 def main() -> None:
-    tenant_id = required_env("ENTRA_TENANT_ID")
-    mcp_client_id = required_env("ENTRA_MCP_CLIENT_ID")
-    test_client_id = required_env("ENTRA_LIVE_TEST_CLIENT_ID")
-    resource_url = os.environ.get(
-        "MCP_RESOURCE_URL",
-        "http://127.0.0.1:8001/mcp",
-    ).strip()
-    required_scope = os.environ.get(
-        "ENTRA_REQUIRED_SCOPE",
-        "access_as_user",
-    ).strip()
-    scope = os.environ.get(
-        "ENTRA_MCP_SCOPE",
-        f"api://{mcp_client_id}/{required_scope}",
-    ).strip()
-    query = os.environ.get("MCP_LIVE_TEST_QUERY", "VPN").strip() or "VPN"
+    parser = argparse.ArgumentParser(
+        description="Run a live SharePoint search through the selected MCP endpoint."
+    )
+    parser.add_argument(
+        "--target",
+        choices=("local", "gateway"),
+        required=True,
+        help="local: direct MCP access (.env.verify_live.local). "
+        "gateway: via AI Gateway (.env.verify_live.gateway).",
+    )
+    target = parser.parse_args().target
+    config = load_config(target)
+    resource_url = config["MCP_RESOURCE_URL"]
+    print(f"Live verification [.env.verify_live.{target}]: {resource_url}", flush=True)
+    tenant_id = config["ENTRA_TENANT_ID"]
+    mcp_client_id = config["ENTRA_MCP_CLIENT_ID"]
+    test_client_id = config["ENTRA_LIVE_TEST_CLIENT_ID"]
+    required_scope = config.get("ENTRA_REQUIRED_SCOPE", "access_as_user")
+    scope = config.get("ENTRA_MCP_SCOPE", f"api://{mcp_client_id}/{required_scope}")
+    query = config.get("MCP_LIVE_TEST_QUERY", "VPN")
+    inspector_package = config.get(
+        "MCP_INSPECTOR_PACKAGE", "@modelcontextprotocol/inspector@2.2.0"
+    )
 
     expected_issuer = f"https://login.microsoftonline.com/{tenant_id}/v2.0"
     verify_auth_discovery(resource_url, scope, expected_issuer)
     token_m = acquire_token_m(tenant_id, test_client_id, scope)
     try:
-        run_inspector(resource_url, token_m, query)
+        run_inspector(resource_url, token_m, query, inspector_package)
     finally:
         token_m = ""
 
-    print("\n✓ Live Token M -> MCP -> OBO -> Microsoft Graph verification passed.")
+    print(f"\n✓ Live verification passed [{target}]: {resource_url}")
 
 
 if __name__ == "__main__":
