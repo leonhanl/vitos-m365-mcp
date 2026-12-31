@@ -205,6 +205,20 @@ uv run python scripts/verify_live.py --target gateway
 
 ## 容器
 
+### 从 GitHub Container Registry 拉取镜像
+
+[Docker image 工作流](.github/workflows/docker.yml) 在推送到 `main` 或从 GitHub Actions 手动运行 `main` 时，先运行自动化测试，再构建并发布 `linux/amd64` 和 `linux/arm64` 镜像。针对 `main` 的 PR 只运行测试和构建检查。发布使用 GitHub 自动提供的 `GITHUB_TOKEN`，无需配置额外的仓库密钥。
+
+如果镜像为私有，请先用有读取权限的 GitHub 账号执行 `docker login ghcr.io -u <GitHub用户名>`，在密码提示处输入具有 `read:packages` 权限的 personal access token (classic)。
+
+```bash
+docker pull ghcr.io/leonhanl/vitos-m365-mcp:latest
+```
+
+如需固定版本，将 `latest` 替换为 `sha-<完整的 Git 提交 SHA>`。部署时可跳过下方的 `docker build`，将 `docker run` 最后一行替换为所拉取的完整镜像名和标签。
+
+### 在企业内网运行容器
+
 本节使用两台位于同一企业内网的机器说明部署方式：
 
 - **机器 A（服务端）**：运行 Docker 和 `vitos-m365-mcp` 容器，并通过内网地址向其他机器提供 MCP 服务。
