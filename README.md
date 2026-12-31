@@ -137,10 +137,10 @@ uv run pytest
 在终端 A 中保持 MCP Server 运行，然后在终端 B 中执行：
 
 ```bash
-cp .env.live.example .env.live
+cp .env.test.example .env.test
 # 填写 ENTRA_LIVE_TEST_CLIENT_ID 和其他公开 ID。
 set -a
-source .env.live
+source .env.test
 set +a
 uv run python scripts/verify_live.py
 ```
