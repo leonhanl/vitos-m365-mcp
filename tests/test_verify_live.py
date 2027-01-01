@@ -29,6 +29,7 @@ def test_target_selects_only_its_own_file(verifier, target, tmp_path, monkeypatc
             f"ENTRA_TENANT_ID=tenant-{name}\n"
             f"ENTRA_MCP_CLIENT_ID=mcp-{name}\n"
             f"ENTRA_LIVE_TEST_CLIENT_ID=client-{name}\n"
+            f"PORTKEY_API_KEY=key-{name}\n"
             f"MCP_LIVE_TEST_QUERY=query-{name}\n"
         )
     monkeypatch.setenv("MCP_RESOURCE_URL", "https://wrong.example.com/mcp")
@@ -38,10 +39,14 @@ def test_target_selects_only_its_own_file(verifier, target, tmp_path, monkeypatc
 
     scope = f"api://mcp-{target}/access_as_user"
     verifier.verify_auth_discovery.assert_called_once_with(
-        urls[target], scope, f"https://login.microsoftonline.com/tenant-{target}/v2.0"
+        urls[target], scope, f"https://login.microsoftonline.com/tenant-{target}/v2.0",
+        gateway=target == "gateway",
     )
     verifier.acquire_token_m.assert_called_once_with(
         f"tenant-{target}", f"client-{target}", scope
+    )
+    assert verifier.run_inspector.call_args.kwargs["api_key"] == (
+        "key-gateway" if target == "gateway" else None
     )
     assert verifier.run_inspector.call_args.args[:3] == (
         urls[target], "test-token", f"query-{target}"
@@ -53,4 +58,17 @@ def test_missing_gateway_file_stops_before_login(verifier, monkeypatch):
     with pytest.raises(RuntimeError, match=r"\.env\.verify_live\.gateway\.example"):
         verifier.main()
     verifier.verify_auth_discovery.assert_not_called()
+    verifier.acquire_token_m.assert_not_called()
+
+
+def test_missing_gateway_key_stops_before_login(verifier, tmp_path, monkeypatch):
+    (tmp_path / ".env.verify_live.gateway").write_text(
+        "MCP_RESOURCE_URL=https://gateway.example.com/service/mcp\n"
+        "ENTRA_TENANT_ID=tenant\nENTRA_MCP_CLIENT_ID=mcp\n"
+        "ENTRA_LIVE_TEST_CLIENT_ID=client\n"
+    )
+    monkeypatch.setenv("PORTKEY_API_KEY", "shell-key")
+    monkeypatch.setattr(sys, "argv", ["verify_live.py", "--target", "gateway"])
+    with pytest.raises(RuntimeError, match="PORTKEY_API_KEY"):
+        verifier.main()
     verifier.acquire_token_m.assert_not_called()

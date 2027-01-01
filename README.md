@@ -166,7 +166,7 @@ cp -n .env.verify_live.local.example .env.verify_live.local
 cp -n .env.verify_live.gateway.example .env.verify_live.gateway
 ```
 
-在要使用的文件中填写 `ENTRA_TENANT_ID`、`ENTRA_MCP_CLIENT_ID` 和 `ENTRA_LIVE_TEST_CLIENT_ID`。网关模式还需将示例 URL 替换为实际地址。两份配置可独立设置搜索关键词和认证参数，均无需服务端 client secret。
+在要使用的文件中填写 `ENTRA_TENANT_ID`、`ENTRA_MCP_CLIENT_ID` 和 `ENTRA_LIVE_TEST_CLIENT_ID`。网关模式还需将示例 URL 替换为实际地址，并在 `.env.verify_live.gateway` 填写 `PORTKEY_API_KEY`。Inspector 通过 `x-portkey-api-key` 发送网关密钥，通过 `Authorization` 发送 Token M。两份配置可独立设置搜索关键词和认证参数，均无需服务端 client secret。
 
 **本地直连**。先用 `./scripts/start-dev.sh --target local` 启动服务，再在另一个终端执行：
 
@@ -192,7 +192,7 @@ uv run python scripts/verify_live.py --target gateway
 
 1. 匿名访问目标主机根路径下的 `/health` 成功。
 2. 匿名访问选定的 MCP 地址时返回符合标准的 401 challenge。
-3. Protected Resource Metadata 包含正确的 Entra issuer 和完整 MCP scope。
+3. 直连时检查 Entra issuer 和完整 MCP scope。网关模式检查网关自身的授权服务器地址和 `mcp:tools:list`、`mcp:tools:call` 权限。
 4. Device Code Flow 为 live-test public client 获取真实的 Token M。
 5. `npx -y @modelcontextprotocol/inspector@2.2.0` 列出真实 MCP tools。
 6. Inspector 调用 `search_sharepoint`；MCP Server 执行真实 OBO，并由 Graph 返回当前登录用户的真实响应。

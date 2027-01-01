@@ -41,6 +41,11 @@ def load_config(target: str) -> dict[str, str]:
         if not config.get(key) or config[key].startswith("<"):
             raise RuntimeError(f"Set {key} in {path.name}.")
 
+    if target == "gateway" and (
+        not config.get("PORTKEY_API_KEY") or config["PORTKEY_API_KEY"].startswith("<")
+    ):
+        raise RuntimeError(f"Set PORTKEY_API_KEY in {path.name}.")
+
     try:
         url = urlsplit(config["MCP_RESOURCE_URL"])
         port = url.port
@@ -105,12 +110,18 @@ def verify_auth_discovery(
     resource_url: str,
     expected_scope: str,
     expected_issuer: str,
+    *,
+    gateway: bool = False,
 ) -> None:
     metadata_url = protected_resource_metadata_url(resource_url)
     with httpx.Client(timeout=10.0, follow_redirects=False) as client:
         health = client.get(health_url(resource_url))
         health.raise_for_status()
-        if health.json() != {"status": "ok"}:
+        status = health.json()
+        if gateway:
+            if status.get("status") != "healthy":
+                raise RuntimeError("Unexpected gateway health response.")
+        elif status != {"status": "ok"}:
             raise RuntimeError("Unexpected health response.")
 
         challenge = client.post(resource_url)
@@ -126,12 +137,14 @@ def verify_auth_discovery(
         payload = metadata.json()
         if payload.get("resource") != resource_url:
             raise RuntimeError("Protected resource metadata has the wrong resource URL.")
-        if expected_scope not in payload.get("scopes_supported", []):
+        scopes = payload.get("scopes_supported")
+        required = {"mcp:tools:list", "mcp:tools:call"} if gateway else {expected_scope}
+        if not isinstance(scopes, list) or not required.issubset(scopes):
             raise RuntimeError("Protected resource metadata is missing the MCP scope.")
         authorization_servers = payload.get("authorization_servers")
         if (
             not isinstance(authorization_servers, list)
-            or expected_issuer not in authorization_servers
+            or (resource_url if gateway else expected_issuer) not in authorization_servers
         ):
             raise RuntimeError(
                 "Protected resource metadata has the wrong authorization server."
@@ -141,17 +154,24 @@ def verify_auth_discovery(
 
 
 def run_inspector(
-    resource_url: str, token_m: str, query: str, inspector_package: str
+    resource_url: str,
+    token_m: str,
+    query: str,
+    inspector_package: str,
+    api_key: str | None = None,
 ) -> None:
     if shutil.which("npx") is None:
         raise RuntimeError("npx is required. Install a supported Node.js release first.")
 
+    headers = {"Authorization": f"Bearer {token_m}"}
+    if api_key:
+        headers["x-portkey-api-key"] = api_key
     config = {
         "mcpServers": {
             "vitos-m365-mcp": {
                 "type": "http",
                 "url": resource_url,
-                "headers": {"Authorization": f"Bearer {token_m}"},
+                "headers": headers,
             }
         }
     }
@@ -234,10 +254,14 @@ def main() -> None:
     )
 
     expected_issuer = f"https://login.microsoftonline.com/{tenant_id}/v2.0"
-    verify_auth_discovery(resource_url, scope, expected_issuer)
+    gateway = target == "gateway"
+    verify_auth_discovery(resource_url, scope, expected_issuer, gateway=gateway)
     token_m = acquire_token_m(tenant_id, test_client_id, scope)
     try:
-        run_inspector(resource_url, token_m, query, inspector_package)
+        run_inspector(
+            resource_url, token_m, query, inspector_package,
+            api_key=config["PORTKEY_API_KEY"] if gateway else None,
+        )
     finally:
         token_m = ""
 
